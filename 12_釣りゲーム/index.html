@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#081322" />
+  <title>AJING QUEST | 本格スマホアジングゲーム</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- メイン描画キャンバス -->
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- 上部ステータスバー -->
+    <header class="hud-top">
+      <div class="hud-left">
+        <div class="spot-badge" id="btnSpotOpen" role="button" tabindex="0">
+          <span class="spot-icon">📍</span>
+          <div class="spot-text">
+            <div class="spot-name" id="hudSpotName">常夜灯の漁港スロープ</div>
+            <div class="spot-env" id="hudEnv">ナイト・大潮 上げ5分・風1.2m</div>
+          </div>
+        </div>
+      </div>
+      <div class="hud-right">
+        <div class="pt-pill" title="アジpt">
+          <span class="pt-icon">🐟</span>
+          <span id="hudPoints">0</span><small>pt</small>
+        </div>
+        <button class="icon-btn" id="btnCameraMode" title="水中カメラ切替">👁️</button>
+        <button class="icon-btn" id="btnSound" title="サウンド切替">🔊</button>
+      </div>
+    </header>
+
+    <!-- 情報サブバー（レンジメモ・タイド・ミッション進捗） -->
+    <div class="hud-subbar">
+      <div class="sub-chip" id="chipLastHit">
+        <span class="chip-label">前回HIT</span>
+        <span class="chip-val" id="hudLastHit">--</span>
+      </div>
+      <div class="sub-chip" id="chipTide">
+        <span class="chip-label">潮流</span>
+        <span class="chip-val" id="hudCurrent">中流 →</span>
+      </div>
+      <div class="sub-chip clickable" id="btnEnvModal">
+        <span class="chip-label">時刻</span>
+        <span class="chip-val" id="hudTime">21:30 ナイト</span>
+      </div>
+    </div>
+
+    <!-- 中央ライブインジケーター（カウント・水深・アタリ演出・ガイド） -->
+    <div class="center-hud" id="centerHud">
+      <!-- カウントダウン表示 -->
+      <div class="count-panel hidden" id="countPanel">
+        <div class="count-label">COUNT DOWN</div>
+        <div class="count-num" id="countNumber">0.0</div>
+        <div class="count-sub">水深 <span id="countDepth">0.0</span>m / <span id="countMaxDepth">5.0</span>m</div>
+        <div class="count-hint">タップでベールを戻してアクション開始</div>
+      </div>
+
+      <!-- アクション中のテレメトリ -->
+      <div class="action-telemetry hidden" id="actionTelemetry">
+        <div class="tele-row">
+          <span>レンジ: <strong id="teleDepth">2.1m</strong></span>
+          <span>距離: <strong id="teleDist">18m</strong></span>
+          <span>状態: <strong id="teleState">テンションフォール</strong></span>
+        </div>
+      </div>
+
+      <!-- バイト警告バナー -->
+      <div class="bite-alert hidden" id="biteAlert">
+        <div class="bite-text" id="biteText">コンッ!!</div>
+        <div class="bite-sub" id="biteSub">上スワイプ / アワセ！</div>
+      </div>
+
+      <!-- ファイトHUD（上部ステータス） -->
+      <div class="fight-hud hidden" id="fightHud">
+        <div class="fight-header">
+          <span class="fight-hook-badge" id="fightHookBadge">上顎フッキング</span>
+          <span class="fight-dist">残り <strong id="fightDist">15.0</strong>m</span>
+        </div>
+        <div class="meter-block">
+          <div class="meter-label">
+            <span>ライン張力 / 口切れリスク</span>
+            <span id="fightTensionText">適正</span>
+          </div>
+          <div class="meter-track tension-track">
+            <div class="meter-safe-zone"></div>
+            <div class="meter-fill" id="tensionFill"></div>
+          </div>
+        </div>
+        <div class="meter-block" style="margin-bottom:0;">
+          <div class="meter-label">
+            <span>口切れ耐久</span>
+            <span id="fightMouthText">100%</span>
+          </div>
+          <div class="meter-track mouth-track">
+            <div class="meter-fill mouth-fill" id="mouthFill"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ランディング（タモ入れ）HUD -->
+      <div class="landing-hud hidden" id="landingHud">
+        <div class="landing-title">タモ入れチャンス！</div>
+        <div class="landing-desc">マーカーが緑のゾーンに入った瞬間にタップ！</div>
+        <div class="landing-bar">
+          <div class="landing-zone" id="landingZone"></div>
+          <div class="landing-cursor" id="landingCursor"></div>
+        </div>
+      </div>
+
+      <!-- ガイドメッセージ（トースト） -->
+      <div class="toast-msg hidden" id="toastMsg"></div>
+    </div>
+
+    <!-- タッチ操作エリア（画面下半分メイン） -->
+    <div class="touch-pad" id="touchPad">
+      <div class="gesture-hint" id="gestureHint">
+        <div class="hint-arrow">↑</div>
+        <div class="hint-text">上にスワイプしてキャスト！<br><small>左右に傾けると明暗や潮目を狙えます</small></div>
+      </div>
+    </div>
+
+    <!-- アクション専用クイックボタン（片手操作補助） -->
+    <div class="action-controls hidden" id="actionControls">
+      <button class="ctrl-btn ctrl-twitch" id="btnTwitch">
+        <span class="ctrl-title">チョンチョン</span>
+        <span class="ctrl-sub">リフト＆誘い</span>
+      </button>
+      <button class="ctrl-btn ctrl-reel" id="btnReel">
+        <span class="ctrl-title">ただ巻き</span>
+        <span class="ctrl-sub">長押しでキープ</span>
+      </button>
+      <button class="ctrl-btn ctrl-hook" id="btnHook">
+        <span class="ctrl-title">アワセ！</span>
+        <span class="ctrl-sub">バイト時に即反応</span>
+      </button>
+    </div>
+
+    <!-- ファイト専用コントロール（ライブドラグ調整＋巻きボタン） -->
+    <div class="fight-controls hidden" id="fightControls">
+      <div class="live-drag-bar">
+        <div class="live-drag-top">
+          <span>⚙️ ドラグ調整（釣りながら操作）</span>
+          <strong id="dragValLabel">緩め (30%)</strong>
+        </div>
+        <div class="live-drag-row">
+          <button class="drag-step-btn" id="btnDragDown" type="button">− 緩める</button>
+          <input type="range" id="dragSlider" min="10" max="90" value="30" step="5" />
+          <button class="drag-step-btn" id="btnDragUp" type="button">＋ 締める</button>
+        </div>
+      </div>
+      <button class="ctrl-btn ctrl-fight-reel" id="btnFightReel">
+        <span class="ctrl-title">長押しで巻く</span>
+        <span class="ctrl-sub">突っ込みは離す／寄らなければドラグを締める</span>
+      </button>
+    </div>
+
+    <!-- ランディングボタン -->
+    <div class="landing-controls hidden" id="landingControls">
+      <button class="ctrl-btn ctrl-net" id="btnNet">
+        <span class="ctrl-title">タモ入れ！</span>
+        <span class="ctrl-sub">タイミングよくタップ</span>
+      </button>
+    </div>
+
+    <!-- 下部ナビゲーション（待機中のみ表示） -->
+    <nav class="bottom-nav" id="bottomNav">
+      <button class="nav-btn" id="navTackle">
+        <span class="nav-icon">🪝</span>
+        <span class="nav-label">タックル</span>
+      </button>
+      <button class="nav-btn" id="navSpots">
+        <span class="nav-icon">🌊</span>
+        <span class="nav-label">釣り場</span>
+      </button>
+      <button class="nav-btn" id="navQuests">
+        <span class="nav-icon">🎯</span>
+        <span class="nav-label">クエスト</span>
+        <span class="nav-badge hidden" id="questBadge">!</span>
+      </button>
+      <button class="nav-btn" id="navBook">
+        <span class="nav-icon">📖</span>
+        <span class="nav-label">釣果図鑑</span>
+      </button>
+      <button class="nav-btn" id="navGuide">
+        <span class="nav-icon">💡</span>
+        <span class="nav-label">極意</span>
+      </button>
+    </nav>
+
+    <!-- 現在のリグ表示ピル（待機時） -->
+    <div class="rig-bar" id="rigBar">
+      <span id="rigSummary">0.8g ジグヘッド / ピンテール(クリアラメ) / エステル0.3号</span>
+    </div>
+
+    <!-- キャッチ結果モーダル（デジタル魚拓カード） -->
+    <div class="modal-overlay hidden" id="resultModal">
+      <div class="modal-card result-card">
+        <div class="result-badge" id="resultRankBadge">NICE AJI!</div>
+        <h2 class="result-name" id="resultFishName">マアジ（良型）</h2>
+        <div class="result-visual" id="resultVisual"></div>
+        <div class="result-stats">
+          <div class="stat-box">
+            <span class="stat-k">全長</span>
+            <span class="stat-v" id="resultSize">26.4 cm</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-k">重量</span>
+            <span class="stat-v" id="resultWeight">185 g</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-k">獲得pt</span>
+            <span class="stat-v highlight" id="resultPoints">+120 pt</span>
+          </div>
+        </div>
+        <div class="result-meta" id="resultMeta">
+          ヒットレンジ: 2.4m (7.2カウント) / アタリ: 抜けアタリ / クリアラメ
+        </div>
+        <div class="result-record hidden" id="resultNewRecord">🏆 NEW RECORD! 自己ベスト更新！</div>
+        <div class="result-comment" id="resultComment"></div>
+        <button class="primary-btn" id="btnResultClose">次のキャストへ</button>
+      </div>
+    </div>
+
+    <!-- バラシ・ミスモーダル -->
+    <div class="modal-overlay hidden" id="missModal">
+      <div class="modal-card miss-card">
+        <div class="miss-icon" id="missIcon">💦</div>
+        <h3 id="missTitle">口切れでバラシ…！</h3>
+        <p id="missDesc">ドラグが強すぎたようです。アジの口は薄いので、ドラグを緩めにして突っ込みをいなしましょう。</p>
+        <button class="primary-btn" id="btnMissClose">気を取り直して次へ</button>
+      </div>
+    </div>
+
+    <!-- 汎用ボトムシートモーダル（タックル・釣り場・クエスト・図鑑・環境・極意） -->
+    <div class="sheet-overlay hidden" id="sheetOverlay">
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <h3 id="sheetTitle">タックルボックス</h3>
+          <button class="close-btn" id="btnSheetClose">✕</button>
+        </div>
+        <div class="sheet-body" id="sheetBody"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/game.js"></script>
+</body>
+</html>
