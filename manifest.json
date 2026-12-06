@@ -1,0 +1,10 @@
+{
+  "name": "AJING QUEST - 本格スマホアジングゲーム",
+  "short_name": "AJING QUEST",
+  "description": "常夜灯の明暗、カウントダウン、レンジキープ、抜けアタリ、ドラグ調整を再現した本格アジングゲーム",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#060d18",
+  "theme_color": "#0b192c"
+}
