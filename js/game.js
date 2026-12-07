@@ -5,6 +5,7 @@ import {
   WORM_SHAPES,
   WORM_COLORS,
   RODS,
+  REELS,
   LINES,
   SPECIES,
   QUESTS,
@@ -15,6 +16,7 @@ import { FishingWorld, FightSession, determineBiteType, clamp } from './physics.
 import { GameRenderer, createFishSvg } from './renderer.js';
 
 const SAVE_KEY = 'ajing_quest_save_v1';
+const fmtPt = (n) => Math.round(n).toLocaleString('ja-JP');
 
 class AjingQuestGame {
   constructor() {
@@ -56,6 +58,12 @@ class AjingQuestGame {
     this.lastHitMemo = null;
     this.toastTimer = null;
 
+    // モーションセンサー（スマホしゃくりアワセ）状態
+    this.motionEnabled = false;
+    this.motionListenerBound = false;
+    this.lastMotionTrigger = 0;
+    this.prevAccG = null;
+
     this.cacheDom();
     this.bindEvents();
     this.world.initSpot(this.spot, this.env);
@@ -67,21 +75,24 @@ class AjingQuestGame {
 
   loadSave() {
     const def = {
-      points: 100,
+      version: 2,
+      points: 1000,
       spotId: 'harbor',
       timePresetId: 'night',
-      dragSetting: 30,
+      dragSetting: 35,
       unlockedSpots: ['harbor'],
       unlockedJigheads: ['jh_04', 'jh_08'],
       unlockedShapes: ['pintail'],
       unlockedColors: ['clear_lame', 'chart_glow'],
       unlockedRods: ['rod_ul'],
+      unlockedReels: ['reel_entry'],
       unlockedLines: ['ester'],
       equipped: {
         jighead: 'jh_08',
         shape: 'pintail',
         color: 'clear_lame',
         rod: 'rod_ul',
+        reel: 'reel_entry',
         line: 'ester',
       },
       book: {}, // speciesId -> { count, maxSize, maxWeight }
@@ -93,14 +104,21 @@ class AjingQuestGame {
       const raw = localStorage.getItem(SAVE_KEY);
       if (!raw) return def;
       const parsed = JSON.parse(raw);
-      return {
+      const merged = {
         ...def,
         ...parsed,
+        unlockedReels: parsed.unlockedReels || ['reel_entry'],
         equipped: { ...def.equipped, ...(parsed.equipped || {}) },
         book: parsed.book || {},
         questProgress: parsed.questProgress || {},
         claimedQuests: parsed.claimedQuests || [],
       };
+      // 旧バージョン(v1)からの自動マイグレーション：実売価格スケールに合わせて所持ptを10倍化
+      if (!parsed.version || parsed.version < 2) {
+        merged.points = Math.round((merged.points || 0) * 10);
+        merged.version = 2;
+      }
+      return merged;
     } catch (_) {
       return def;
     }
@@ -120,6 +138,7 @@ class AjingQuestGame {
       wormShape: WORM_SHAPES.find((x) => x.id === this.save.equipped.shape) || WORM_SHAPES[0],
       wormColor: WORM_COLORS.find((x) => x.id === this.save.equipped.color) || WORM_COLORS[0],
       rod: RODS.find((x) => x.id === this.save.equipped.rod) || RODS[0],
+      reel: REELS.find((x) => x.id === this.save.equipped.reel) || REELS[0],
       line: LINES.find((x) => x.id === this.save.equipped.line) || LINES[0],
     };
   }
@@ -176,6 +195,7 @@ class AjingQuestGame {
       hudLastHit: $('hudLastHit'),
       hudCurrent: $('hudCurrent'),
       hudTime: $('hudTime'),
+      btnMotion: $('btnMotion'),
       btnCameraMode: $('btnCameraMode'),
       btnSound: $('btnSound'),
       btnSpotOpen: $('btnSpotOpen'),
@@ -257,6 +277,12 @@ class AjingQuestGame {
       window.removeEventListener('pointerdown', unlockOnce);
     };
     window.addEventListener('pointerdown', unlockOnce, { passive: true });
+
+    // モーションセンサー（スマホしゃくりアワセ）切替
+    this.el.btnMotion.addEventListener('click', () => {
+      this.sound.unlock();
+      this.toggleMotionSensor();
+    });
 
     // 上部ボタン（釣り人目線 ⇄ 水中カメラ切替）
     this.el.btnCameraMode.addEventListener('click', () => {
@@ -440,16 +466,89 @@ class AjingQuestGame {
     this.el.touchPad.addEventListener('pointercancel', endTouch);
   }
 
+  async toggleMotionSensor() {
+    if (this.motionEnabled) {
+      this.motionEnabled = false;
+      this.el.btnMotion.classList.remove('active');
+      this.showToast('📱 モーションアワセ OFF');
+      return;
+    }
+
+    if (typeof window.DeviceMotionEvent === 'undefined') {
+      this.showToast('📱 この端末・ブラウザはモーションセンサー非対応です');
+      return;
+    }
+
+    // iOS 13+ Safari 向け：ユーザージェスチャー起点で許可をリクエスト
+    if (typeof window.DeviceMotionEvent.requestPermission === 'function') {
+      try {
+        const res = await window.DeviceMotionEvent.requestPermission();
+        if (res !== 'granted') {
+          this.showToast('📱 モーションセンサーの許可が必要です（ブラウザ設定を確認）');
+          return;
+        }
+      } catch (_) {
+        this.showToast('📱 HTTPS接続のスマホブラウザでご利用ください');
+        return;
+      }
+    }
+
+    if (!this.motionListenerBound) {
+      window.addEventListener('devicemotion', (e) => this.handleDeviceMotion(e));
+      this.motionListenerBound = true;
+    }
+
+    this.motionEnabled = true;
+    this.prevAccG = null;
+    this.el.btnMotion.classList.add('active');
+    vibrate([20, 20, 20]);
+    this.showToast('📱 モーションアワセ ON！バイト時にスマホを上にしゃくろう！');
+  }
+
+  handleDeviceMotion(e) {
+    if (!this.motionEnabled) return;
+    if (this.gameState !== 'bite' && this.gameState !== 'action') return;
+
+    const now = performance.now();
+    if (now - this.lastMotionTrigger < 460) return;
+
+    // 重力除去済みの線形加速度を優先し、非対応端末では重力込み加速度の急変量で判定
+    let jerk = 0;
+    const acc = e.acceleration;
+    if (acc && (acc.x !== null || acc.y !== null || acc.z !== null)) {
+      jerk = Math.hypot(acc.x || 0, acc.y || 0, acc.z || 0);
+    } else if (e.accelerationIncludingGravity) {
+      const g = e.accelerationIncludingGravity;
+      const gx = g.x || 0;
+      const gy = g.y || 0;
+      const gz = g.z || 0;
+      if (this.prevAccG) {
+        jerk = Math.hypot(gx - this.prevAccG.x, gy - this.prevAccG.y, gz - this.prevAccG.z);
+      }
+      this.prevAccG = { x: gx, y: gy, z: gz };
+    }
+
+    if (this.gameState === 'bite' && jerk >= 10.2) {
+      this.lastMotionTrigger = now;
+      this.attemptHookSet(true);
+    } else if (this.gameState === 'action' && jerk >= 14.8) {
+      this.lastMotionTrigger = now;
+      this.triggerTwitch();
+    }
+  }
+
   updateAimFromDrag(dx, dy) {
-    // ドラッグ量から飛距離を計算（ジグヘッド重量・ロッド・ライン・向かい風の影響を受ける！）
+    // ドラッグ量から飛距離を計算（ジグヘッド重量・ロッド・リール・ライン・向かい風の影響を受ける！）
+    const reelCast = this.tackle.reel?.castMod || 1.0;
     const maxCap =
       this.spot.maxDist *
       clamp(
         0.72 *
           this.tackle.jighead.castMod *
           this.tackle.rod.castMod *
+          reelCast *
           this.tackle.line.castMod -
-          this.env.wind * 0.03 / this.tackle.line.windResist,
+          (this.env.wind * 0.03) / this.tackle.line.windResist,
         0.48,
         1.0
       );
@@ -546,22 +645,23 @@ class AjingQuestGame {
 
     // バイト表示
     this.el.biteAlert.classList.remove('nuke');
+    const hookPrompt = this.motionEnabled ? '📱 スマホをしゃくる or タップでアワセ！' : '今だ！画面タップ or アワセ！';
     if (type === 'nuke') {
       this.el.biteAlert.classList.add('nuke');
       this.el.biteText.textContent = 'フッ…(抜けアタリ!)';
-      this.el.biteSub.textContent = '画面タップ or アワセ！';
+      this.el.biteSub.textContent = this.motionEnabled ? '📱 しゃくってアワセ！' : '画面タップ or アワセ！';
     } else if (type === 'kon') {
       this.el.biteText.textContent = 'コンッ!!';
-      this.el.biteSub.textContent = '今だ！画面タップ or アワセ！';
+      this.el.biteSub.textContent = hookPrompt;
     } else {
       this.el.biteText.textContent = 'モゾッ…';
-      this.el.biteSub.textContent = '違和感！画面タップ or アワセ！';
+      this.el.biteSub.textContent = this.motionEnabled ? '違和感！📱しゃくってアワセ！' : '違和感！画面タップ or アワセ！';
     }
     this.el.btnHook.classList.add('ready');
     this.syncPhaseUi();
   }
 
-  attemptHookSet() {
+  attemptHookSet(fromMotion = false) {
     if (this.gameState !== 'bite' || !this.biteInfo) {
       if (this.gameState === 'action') {
         this.triggerTwitch();
@@ -579,6 +679,9 @@ class AjingQuestGame {
     this.sound.playHookSet();
     vibrate([40, 20, 60]);
     this.clearToast();
+    if (fromMotion) {
+      this.showToast('📱 ナイスしゃくりアワセ！');
+    }
     this.el.btnHook.classList.remove('ready');
 
     this.fight = new FightSession(fish, this.rig, this.tackle, hookQuality, this.save.dragSetting);
@@ -676,7 +779,7 @@ class AjingQuestGame {
     this.el.resultVisual.innerHTML = createFishSvg(sp);
     this.el.resultSize.textContent = `${fish.size.toFixed(1)} cm`;
     this.el.resultWeight.textContent = `${fish.weight} g`;
-    this.el.resultPoints.textContent = `+${pts} pt`;
+    this.el.resultPoints.textContent = `+${fmtPt(pts)} pt`;
     this.el.resultMeta.textContent = `ヒットレンジ: ${this.rig.hitDepth.toFixed(1)}m (${this.rig.hitCount.toFixed(1)}カウント) / ${biteLabel} / ${this.tackle.wormColor.name}`;
     this.el.resultNewRecord.classList.toggle('hidden', !isNewRecord);
     this.el.resultComment.textContent = sp.comment;
@@ -720,6 +823,7 @@ class AjingQuestGame {
       if (q.type === 'catch_lamp' && sp.isAji && isNearLamp) inc = true;
       if (q.type === 'catch_shaku' && sp.isAji && fish.size >= 30) inc = true;
       if (q.type === 'catch_giga' && sp.isAji && fish.size >= 40) inc = true;
+      if (q.type === 'catch_tera' && sp.isAji && fish.size >= 50) inc = true;
       if (inc) {
         this.save.questProgress[q.id] = cur + 1;
         if (cur + 1 >= q.target) {
@@ -872,7 +976,8 @@ class AjingQuestGame {
       const res = this.fight.update(dt, this.rig.isReeling);
 
       if (this.fight.dragSlipping) {
-        this.sound.playDragClick(clamp((this.fight.tension - 45) / 50, 0.2, 1.0));
+        const tone = this.tackle.reel?.dragTone || 'entry';
+        this.sound.playDragStream(dt, this.fight.lineOutSpeed, tone);
         if (Math.random() < dt * 4) vibrate(12);
       }
       if (this.fight.isBursting && this.fight.depth < 1.8 && Math.random() < dt * 5) {
@@ -969,11 +1074,11 @@ class AjingQuestGame {
   updateAllHud() {
     this.el.hudSpotName.textContent = this.spot.name;
     this.el.hudEnv.textContent = `${this.env.lightName}・${this.env.tide.tideType} ${this.env.tide.label}・風${this.env.wind}m`;
-    this.el.hudPoints.textContent = this.save.points;
+    this.el.hudPoints.textContent = fmtPt(this.save.points);
     const flowStr = this.env.tide.speed > 0.7 ? '速流' : this.env.tide.speed > 0.4 ? '中流' : '緩流';
     this.el.hudCurrent.textContent = `${flowStr} ${this.env.tide.direction > 0 ? '→' : '←'}`;
     this.el.hudTime.textContent = `${this.env.timeStr} ${this.env.lightName}`;
-    this.el.rigSummary.textContent = `${this.tackle.jighead.name} / ${this.tackle.wormShape.name}(${this.tackle.wormColor.name}) / ${this.tackle.line.name}`;
+    this.el.rigSummary.textContent = `${this.tackle.jighead.name} / ${this.tackle.rod.name} / ${this.tackle.reel.name}`;
   }
 
   updateDragLabel(val) {
@@ -1007,20 +1112,39 @@ class AjingQuestGame {
   }
 
   openTackleSheet() {
+    const buildSpecs = (item, equipKey) => {
+      if (equipKey === 'rod') {
+        return `<div class="item-specs">感度×${item.sensitivity.toFixed(2)} / パワー×${item.power.toFixed(2)} / 口切れ防×${item.mouthGuard.toFixed(2)}</div>`;
+      }
+      if (equipKey === 'reel') {
+        return `<div class="item-specs">ドラグ追従×${item.dragSmooth.toFixed(2)} / 巻上×${item.reelPower.toFixed(2)} / 飛距離×${item.castMod.toFixed(2)}</div>`;
+      }
+      if (equipKey === 'line') {
+        return `<div class="item-specs">感度×${item.sensitivity.toFixed(2)} / 強度×${item.strength.toFixed(2)} / 飛距離×${item.castMod.toFixed(2)}</div>`;
+      }
+      return '';
+    };
+
     const renderSection = (title, items, unlockedKey, equipKey, isColor = false) => {
       const cards = items
         .map((item) => {
           const unlocked = this.save[unlockedKey].includes(item.id);
           const selected = this.save.equipped[equipKey] === item.id;
           const swatch = isColor ? `<span class="color-swatch" style="background:${item.hex}"></span>` : '';
+          const gradeSlug = item.grade ? item.grade.toLowerCase().replace(/[^a-z0-9]+/g, '-') : '';
+          const gradeBadge = item.grade ? `<span class="grade-badge grade-${gradeSlug}">${item.grade}</span>` : '';
+          const cardGradeClass = gradeSlug === 'flagship' || gradeSlug === 'custom' ? `grade-${gradeSlug}` : '';
+          const specs = buildSpecs(item, equipKey);
           return `
-            <button class="item-card ${selected ? 'selected' : ''} ${unlocked ? '' : 'locked'}"
+            <button class="item-card ${selected ? 'selected' : ''} ${unlocked ? '' : 'locked'} ${cardGradeClass}"
               data-group="${equipKey}" data-unlock="${unlockedKey}" data-id="${item.id}" data-cost="${item.cost}">
+              ${gradeBadge}
               <div class="item-title">
                 <span>${swatch}${item.name}</span>
-                <span class="item-tag">${selected ? '装備中' : unlocked ? '' : `${item.cost}pt`}</span>
+                <span class="item-tag">${selected ? '装備中' : unlocked ? '' : `${fmtPt(item.cost)}pt`}</span>
               </div>
               <div class="item-desc">${item.desc}</div>
+              ${specs}
             </button>
           `;
         })
@@ -1029,13 +1153,14 @@ class AjingQuestGame {
     };
 
     const html =
+      renderSection('アジングロッド（感度・パワー・口切れ防止）', RODS, 'unlockedRods', 'rod') +
+      renderSection('スピニングリール（ドラグ性能・巻き上げ・ドラグ音色）', REELS, 'unlockedReels', 'reel') +
+      renderSection('メインライン（感度・飛距離・強度）', LINES, 'unlockedLines', 'line') +
       renderSection('ジグヘッド（重さ・沈下速度）', JIGHEADS, 'unlockedJigheads', 'jighead') +
       renderSection('ワーム形状（波動・サイズ）', WORM_SHAPES, 'unlockedShapes', 'shape') +
-      renderSection('ワームカラー（時間帯・明暗）', WORM_COLORS, 'unlockedColors', 'color', true) +
-      renderSection('アジングロッド', RODS, 'unlockedRods', 'rod') +
-      renderSection('メインライン', LINES, 'unlockedLines', 'line');
+      renderSection('ワームカラー（時間帯・明暗）', WORM_COLORS, 'unlockedColors', 'color', true);
 
-    this.openSheet(`🪝 タックルボックス (所持: ${this.save.points}pt)`, html);
+    this.openSheet(`🪝 タックルボックス (所持: ${fmtPt(this.save.points)}pt)`, html);
 
     this.el.sheetBody.querySelectorAll('.item-card').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1047,7 +1172,7 @@ class AjingQuestGame {
 
         if (!unlocked) {
           if (this.save.points < cost) {
-            this.showToast(`アジptが足りません（必要: ${cost}pt）`);
+            this.showToast(`アジptが足りません（必要: ${fmtPt(cost)}pt）`);
             return;
           }
           this.save.points -= cost;
@@ -1056,6 +1181,10 @@ class AjingQuestGame {
         }
         this.save.equipped[group] = id;
         this.tackle = this.resolveTackle();
+        if (group === 'reel' && this.tackle.reel) {
+          this.sound.unlock();
+          this.sound.playDragPreview(this.tackle.reel.dragTone);
+        }
         this.persist();
         this.updateAllHud();
         this.openTackleSheet();
@@ -1071,7 +1200,7 @@ class AjingQuestGame {
         <div class="list-card ${selected ? 'done' : ''}">
           <div class="list-row">
             <strong>${sp.name}</strong>
-            <span class="badge-pill ${selected ? 'green' : 'gold'}">${selected ? '釣行中' : unlocked ? sp.subtitle : `解放 ${sp.unlockCost}pt`}</span>
+            <span class="badge-pill ${selected ? 'green' : 'gold'}">${selected ? '釣行中' : unlocked ? sp.subtitle : `解放 ${fmtPt(sp.unlockCost)}pt`}</span>
           </div>
           <div class="item-desc">水深 ${sp.maxDepth}m / 最大飛距離 ${sp.maxDist}m ・ ${sp.desc}</div>
           <div class="list-row" style="margin-top:4px;">
@@ -1079,14 +1208,14 @@ class AjingQuestGame {
             ${
               selected
                 ? ''
-                : `<button class="small-btn" data-spot="${sp.id}">${unlocked ? 'ここへ移動' : `${sp.unlockCost}ptで解放`}</button>`
+                : `<button class="small-btn" data-spot="${sp.id}">${unlocked ? 'ここへ移動' : `${fmtPt(sp.unlockCost)}ptで解放`}</button>`
             }
           </div>
         </div>
       `;
     }).join('');
 
-    this.openSheet(`🌊 釣り場選択 (所持: ${this.save.points}pt)`, html);
+    this.openSheet(`🌊 釣り場選択 (所持: ${fmtPt(this.save.points)}pt)`, html);
 
     this.el.sheetBody.querySelectorAll('[data-spot]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1094,7 +1223,7 @@ class AjingQuestGame {
         const sp = SPOTS.find((x) => x.id === id);
         if (!this.save.unlockedSpots.includes(id)) {
           if (this.save.points < sp.unlockCost) {
-            this.showToast(`アジptが足りません（必要: ${sp.unlockCost}pt）`);
+            this.showToast(`アジptが足りません（必要: ${fmtPt(sp.unlockCost)}pt）`);
             return;
           }
           this.save.points -= sp.unlockCost;
@@ -1151,7 +1280,7 @@ class AjingQuestGame {
         <div class="list-card ${done ? 'done' : ''}">
           <div class="list-row">
             <strong>${q.title}</strong>
-            <span class="badge-pill gold">報酬 +${q.reward}pt</span>
+            <span class="badge-pill gold">報酬 +${fmtPt(q.reward)}pt</span>
           </div>
           <div class="item-desc">${q.desc}</div>
           <div class="list-row">
@@ -1230,8 +1359,12 @@ class AjingQuestGame {
         <p>明確な「コンッ！」だけでなく、穂先の重みがフッと消える「抜けアタリ」はアジング最大の醍醐味。上スワイプか「アワセ！」ボタンで素早く掛けると、口切れしにくい「上顎フッキング」が決まります。</p>
       </div>
       <div class="guide-block">
-        <h4>5. ドラグは緩め！口切れを防いでタモ入れ</h4>
-        <p>アジの口は極めて薄く、ドラグを締めすぎると突っ込みで簡単に口切れします。ドラグを25〜35%の緩めに設定し、「ジィィィー！」と鳴らしながらいなし、25cm以上の良型・尺アジはタモ入れで確実にキャッチしましょう。</p>
+        <h4>5. ドラグ調整＆ハイエンドタックル</h4>
+        <p>尺アジ以上はドラグを35〜55%前後に調整し、突っ込みは巻かずに「ジィィィー！」とドラグでいなし、止んだ隙に巻き寄せましょう。ハイエンドの竿やスピニングリールを揃えると、口切れ防止・ドラグ追従性・澄んだ金属ドラグ音が劇的に進化します！</p>
+      </div>
+      <div class="guide-block">
+        <h4>6. スマホのモーションセンサーで「しゃくりアワセ」！</h4>
+        <p>画面右上の「📱」ボタンをONにすると、スマホの加速度センサーが有効になります。バイトの瞬間に本物の竿のように手首でスッとスマホを上にしゃくると即アワセ！（アクション中に強めにしゃくるとチョンチョン誘いもできます。※HTTPS接続のスマホブラウザ対応）</p>
       </div>
     `;
     this.openSheet('💡 アジングの極意（遊び方）', html);

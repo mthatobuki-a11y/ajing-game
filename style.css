@@ -1015,6 +1015,59 @@ html, body {
   font-size: 10px;
   color: var(--accent-amber);
   font-weight: 700;
+  white-space: nowrap;
+}
+
+.item-card.grade-flagship {
+  border-color: rgba(255, 198, 77, 0.55);
+  background: linear-gradient(145deg, rgba(255, 190, 60, 0.14), rgba(255, 255, 255, 0.04));
+}
+
+.item-card.grade-custom {
+  border-color: rgba(196, 130, 255, 0.72);
+  background: linear-gradient(145deg, rgba(168, 85, 247, 0.2), rgba(56, 232, 255, 0.08));
+  box-shadow: 0 0 14px rgba(168, 85, 247, 0.22);
+}
+
+.grade-badge {
+  display: inline-block;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  margin-bottom: 2px;
+  width: fit-content;
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text-dim);
+}
+
+.grade-badge.grade-middle,
+.grade-badge.grade-hi-mid {
+  background: rgba(56, 232, 255, 0.18);
+  color: var(--accent-cyan);
+}
+
+.grade-badge.grade-high-end {
+  background: rgba(56, 224, 141, 0.2);
+  color: var(--accent-green);
+}
+
+.grade-badge.grade-flagship {
+  background: rgba(255, 184, 77, 0.26);
+  color: #ffd166;
+}
+
+.grade-badge.grade-custom {
+  background: linear-gradient(90deg, #c084fc, #38e8ff);
+  color: #090d1a;
+}
+
+.item-specs {
+  font-size: 9.5px;
+  color: var(--accent-cyan);
+  margin-top: 2px;
+  opacity: 0.92;
 }
 
 .color-swatch {

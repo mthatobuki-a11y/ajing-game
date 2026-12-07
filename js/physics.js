@@ -249,6 +249,7 @@ export class FightSession {
     this.headShakePhase = 0;
     this.dragSlipping = false;
     this.dragTooLoose = false; // 緩すぎて寄せられない状態フラグ
+    this.lineOutSpeed = 0; // 現在のライン放出速度 (m/s) — リアルドラグ音連動用
     this.tackle = tackle;
   }
 
@@ -259,71 +260,103 @@ export class FightSession {
       this.isBursting = !this.isBursting;
       if (this.isBursting) {
         this.lateralDir = Math.random() < 0.5 ? -1 : 1;
-        this.burstTimer = 0.7 + Math.random() * (0.7 + this.fish.species.fightPower * 0.55);
+        this.burstTimer = 0.65 + Math.random() * (0.55 + this.fish.species.fightPower * 0.4);
       } else {
-        this.burstTimer = 0.85 + Math.random() * 1.0;
+        this.burstTimer = 1.0 + Math.random() * 1.1;
       }
     }
 
     // 魚の左右の走り（一人称ビューの臨場感用）
-    const latSpeed = this.isBursting ? 0.95 * this.fish.species.fightPower : 0.25;
+    const latSpeed = this.isBursting ? 0.9 * this.fish.species.fightPower : 0.25;
     this.lateralOffset = clamp(this.lateralOffset + this.lateralDir * latSpeed * dt, -0.85, 0.85);
     if (Math.abs(this.lateralOffset) >= 0.82) this.lateralDir *= -1;
 
-    // 魚の現在引き力（サイズ＆スタミナ連動）
-    // 豆アジ: ~0.45, 中アジ: ~0.75, 良型: ~1.1, 尺アジ: ~1.55, ギガアジ: ~2.05
-    const staminaFactor = 0.55 + (this.stamina / 100) * 0.45;
+    // リール性能の参照（旧セーブ互換のためフォールバック付き）
+    const reel = this.tackle.reel || { dragSmooth: 1.0, reelPower: 1.0 };
+    const dragSmooth = reel.dragSmooth || 1.0;
+    const reelPower = reel.reelPower || 1.0;
+
+    // 魚の現在引き力（サイズ＆スタミナ連動：粘っていなすほど弱る）
+    // 豆アジ: 0.45, 中アジ: 0.75, 良型: 1.1, 尺アジ: 1.55, ギガアジ: 2.05, テラアジ: 2.55
+    const staminaFactor = 0.45 + (this.stamina / 100) * 0.55;
     const basePull = this.fish.species.fightPower * staminaFactor;
-    const currentPull = this.isBursting ? basePull * 2.05 : basePull * 0.95;
+    const currentPull = this.isBursting ? basePull * 1.72 : basePull * 0.85;
 
     // 魚の引きに抗うのに必要なドラグ力 (10〜90スケール)
-    // 例: 豆アジ(0.45)→通常18/突っ込み35, 良型(1.1)→通常36/突っ込み70, 尺アジ(1.55)→通常48/突っ込み88
-    const requiredDrag = currentPull * 33;
-    const rodAssist = (this.tackle.rod.power - 0.9) * 14; // 強いロッドほど少し有利
-    const effectiveDrag = this.drag + rodAssist;
+    // 例: 豆アジ→通常10/突っ込み21, 良型→通常25/突っ込み51, 尺アジ→通常36/突っ込み72, ギガ→通常47/突っ込み95
+    const requiredDrag = currentPull * 27;
+    const rodAssist = (this.tackle.rod.power - 0.9) * 14;
+    const reelAssist = (reelPower - 1.0) * 16;
+    const effectiveDrag = this.drag + rodAssist + reelAssist;
 
     // ドラグの滑り量（魚の引きがドラグ設定を上回るとラインが引き出される！）
     const slipDelta = requiredDrag - effectiveDrag;
     this.dragSlipping = false;
     this.dragTooLoose = false;
+    this.lineOutSpeed = 0;
 
-    const headShake = Math.sin(this.headShakePhase) * 5.5 * basePull;
-    // ドラグ上限張力（ドラグを締めるほど上限が上がり、赤ゾーンに入りやすくなる）
-    const dragTensionCap = 24 + this.drag * 0.82;
+    const headShake = (Math.sin(this.headShakePhase) * 4.5 * basePull) / Math.sqrt(dragSmooth);
+    // ドラグ上限張力（ドラグを締めるほど上限が上がり、締めすぎると赤ゾーンに入りやすくなる）
+    const dragTensionCap = 20 + this.drag * 0.66;
 
     let targetTension;
     if (slipDelta > 0) {
-      // ★ドラグが魚の引きに負けて滑っている！
+      // ★ドラグが魚の引きに負けて滑っている！（適正ドラグなら口切れを防ぎつつ「ジィィー！」）
       this.dragSlipping = true;
-      // 大型アジ＆緩ドラグだとガンガンラインが出る！
-      const outSpeed = (0.65 + slipDelta * 0.13) * (this.isBursting ? 1.45 : 0.85);
+      const outSpeed = clamp(
+        (0.55 + slipDelta * 0.068) * (this.isBursting ? 1.25 : 0.72),
+        0.35,
+        5.2
+      );
+      this.lineOutSpeed = outSpeed;
       this.dist += outSpeed * dt;
-      // 巻いていてもドラグが滑って寄らない！
+
+      // 通常時に巻いていてもドラグが滑る場合は緩すぎサイン
       if (isReeling && !this.isBursting) {
         this.dragTooLoose = true;
       }
-      // 緩ドラグほどスタミナもあまり削れない（しっかり抵抗をかけないと弱らない）
-      this.stamina = Math.max(12, this.stamina - dt * (1.5 + this.drag * 0.06));
-      targetTension = dragTensionCap + Math.min(12, slipDelta * 0.15) + headShake * 0.6;
+
+      // 滑っている間もしっかり抵抗がかかり魚が疲れていく
+      this.stamina = Math.max(10, this.stamina - dt * (4.2 + this.drag * 0.08));
+
+      // 突っ込み中に無理に巻き続けるとテンションスパイクが発生（ハイエンドリールほど抑制）
+      const forceReelSpike = isReeling && this.isBursting ? (16 + basePull * 6) / dragSmooth : 0;
+      targetTension =
+        dragTensionCap +
+        Math.min(12, (slipDelta * 0.14) / dragSmooth) +
+        forceReelSpike +
+        headShake * 0.5;
     } else {
       // ★ドラグが魚の引きを受け止めている！
-      const margin = -slipDelta; // 余裕度
+      const margin = -slipDelta;
       if (isReeling) {
-        // 巻き寄せ可能！ただし突っ込み中に強引に巻くとテンションが急上昇！
-        const reelPull = 20 + this.drag * 0.42 + (this.isBursting ? basePull * 26 : 0);
-        targetTension = Math.min(104, 24 + currentPull * 18 + reelPull * 0.65 + headShake);
+        if (this.isBursting) {
+          // 突っ込みをドラグで止めたまま強引に巻くとテンションが跳ね上がる（危険！）
+          targetTension = Math.min(104, dragTensionCap + 18 + (basePull * 11) / dragSmooth + headShake);
+        } else {
+          // 通常時の巻き寄せ：適正ドラグなら安全圏（45〜68%）でスムーズに寄る！
+          targetTension = clamp(
+            20 + currentPull * 12 + this.drag * 0.32 + headShake * 0.55,
+            22,
+            Math.max(66, dragTensionCap + 8)
+          );
+        }
 
-        // 巻き上げ速度（ドラグが適正に効いているほどスムーズに寄る）
-        const reelSpeed = clamp((0.8 + margin * 0.075) * (this.isBursting ? 0.35 : 1.0), 0.35, 4.2);
+        // 巻き上げ速度（ロッド・リールのパワーとドラグ余裕度でグイグイ寄る）
+        const reelSpeed = clamp(
+          (1.25 + margin * 0.085) * reelPower * (this.isBursting ? 0.38 : 1.0),
+          0.6,
+          5.6
+        );
         this.dist = Math.max(0, this.dist - reelSpeed * dt);
-        this.stamina = Math.max(10, this.stamina - dt * (9 + this.drag * 0.08));
+        this.stamina = Math.max(8, this.stamina - dt * (11.5 + this.drag * 0.09) * reelPower);
       } else {
         // 巻かずにロッドで耐えている状態
-        targetTension = 16 + currentPull * 24 + headShake;
+        targetTension = 16 + currentPull * 20 + headShake * 0.7;
         if (this.isBursting) {
-          this.dist += basePull * 0.35 * dt;
+          this.dist += basePull * 0.22 * dt;
         }
-        this.stamina = Math.max(10, this.stamina - dt * 5);
+        this.stamina = Math.max(8, this.stamina - dt * 6.5);
       }
     }
 
@@ -333,18 +366,19 @@ export class FightSession {
 
     // 水深は近づくにつれ海面へ浮いてくる
     if (isReeling && !this.dragSlipping) {
-      this.depth = Math.max(0.25, this.depth - dt * 0.65);
+      this.depth = Math.max(0.25, this.depth - dt * 0.72 * reelPower);
     } else if (this.dragSlipping && this.isBursting) {
-      this.depth = Math.min(this.depth + dt * 0.35, 8.0);
+      this.depth = Math.min(this.depth + dt * 0.3, 8.0);
     }
 
-    // 口切れダメージ（張力72%超えで危険域！）
-    const hookFactor = this.hookQuality === 'upper_jaw' ? 0.68 : 1.45;
-    const fragility = this.fish.species.mouthFragility / this.tackle.rod.mouthGuard;
+    // 口切れダメージ（張力74%超えで危険域！ロッドの口切れガード＆リールのドラグ追従性が効く）
+    const hookFactor = this.hookQuality === 'upper_jaw' ? 0.65 : 1.38;
+    const fragility =
+      this.fish.species.mouthFragility / (this.tackle.rod.mouthGuard * Math.pow(dragSmooth, 0.55));
 
-    if (this.tension > 72) {
-      const over = (this.tension - 72) / 28;
-      const dmg = (26 + over * 72) * hookFactor * fragility * dt;
+    if (this.tension > 74) {
+      const over = (this.tension - 74) / 26;
+      const dmg = (24 + over * 68) * hookFactor * fragility * dt;
       this.mouthHp = Math.max(0, this.mouthHp - dmg);
     }
 
